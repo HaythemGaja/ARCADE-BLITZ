@@ -439,3 +439,129 @@ test('statics: P2 icon default in HTML is fa-user (PvP default mode)', () => {
   const tag = indexHtml.match(/<i[^>]*id="p2-icon"[^>]*>/)?.[0] || '';
   assert.ok(tag.includes('fa-user'), `default p2 icon fa-user, got: ${tag}`);
 });
+
+// ---------- second pass (G1-G6) ----------
+
+// G1: initBoard forgot to clear selection/validMoves; stale highlights from
+// the previous match survived into the next one (same exploit class as F1,
+// different path: select -> pause -> exit -> new match -> click stale cell).
+test('G1: initBoard clears stale selection and valid moves from previous match', () => {
+  const g = loadGame(); g.resetState();
+  g.api.setSize(8);
+  g.api.state.selected = { r: 5, c: 4 };
+  g.api.state.validMoves = [
+    { from: { r: 5, c: 4 }, to: { r: 3, c: 4 }, type: 'capture', mid: { r: 4, c: 4 } },
+    { from: { r: 5, c: 4 }, to: { r: 5, c: 3 }, type: 'move' },
+  ];
+  vm.runInContext('initBoard()', g.sandbox);
+  assert.equal(g.api.state.selected, null, 'stale selection cleared');
+  assert.equal(g.api.state.validMoves.length, 0, 'stale valid moves cleared');
+  vm.runInContext('renderBoard()', g.sandbox);
+  const boardEl = g.byId.get('board');
+  assert.ok(boardEl.children.every(ch => !ch.className.includes('highlight-move') && !ch.className.includes('highlight-capture')), 'no stale highlights rendered');
+  assert.ok(boardEl.children.every(ch => ch.children.every(p => !p.className.includes('is-selected'))), 'no stale selected ring rendered');
+});
+
+// G2: togglePause resume called startTimer() unconditionally, including on
+// the AI turn (timer is stopped while the AI thinks). Resuming from a pause
+// during the AI think restarted the clock against the AI: overtime -5s at
+// <=5s remaining, and at 0 a timeout could flip the turn out from under the
+// pending AI move.
+test('G2: resuming during AI turn does not start the turn timer', () => {
+  let g = loadGame(); g.resetState();
+  g.api.state.mode = 'ai'; g.api.state.turn = 2; g.api.state.isPlaying = true;
+  vm.runInContext('togglePause()', g.sandbox);
+  vm.runInContext('togglePause()', g.sandbox);
+  assert.equal(g.intervals.size, 0, 'no timer running during AI turn after resume');
+
+  g = loadGame(); g.resetState();
+  g.api.state.mode = 'pvp'; g.api.state.turn = 2; g.api.state.isPlaying = true;
+  vm.runInContext('togglePause()', g.sandbox);
+  vm.runInContext('togglePause()', g.sandbox);
+  assert.equal(g.intervals.size, 1, 'timer restarts on PvP resume');
+
+  g = loadGame(); g.resetState();
+  g.api.state.mode = 'ai'; g.api.state.turn = 1; g.api.state.isPlaying = true;
+  vm.runInContext('togglePause()', g.sandbox);
+  vm.runInContext('togglePause()', g.sandbox);
+  assert.equal(g.intervals.size, 1, 'timer restarts on human-turn resume vs CPU');
+});
+
+// G3: requestHint had no isPlaying guard (unlike handleCellClick/togglePause)
+// and restored the button/loader only on the success path. With no board
+// initialized getBestMove throws, leaving the button disabled and the
+// loader spinning forever (reachable by keyboard focus under the menu
+// overlay, which mouse users cannot click through).
+test('G3a: requestHint is a no-op before any match (no board, not playing)', async () => {
+  const g = loadGame(); g.resetState();
+  g.api.state.isPlaying = false;
+  g.api.state.board = [];
+  const p = vm.runInContext('requestHint()', g.sandbox);
+  g.flushAllTimeouts();
+  await p;
+  assert.equal(g.sandbox.document.getElementById('btn-hint').disabled, false, 'hint button untouched');
+  assert.ok(g.sandbox.document.getElementById('hint-loader').classList.contains('hidden'), 'loader stays hidden');
+});
+
+test('G3b: requestHint restores button/loader even when hint computation fails', async () => {
+  const g = loadGame(); g.resetState();
+  g.api.state.isPlaying = true;
+  g.api.state.board = []; // pathological: playing but no board rows
+  g.api.state.mode = 'pvp'; g.api.state.turn = 1; g.api.state.isPaused = false;
+  const p = vm.runInContext('requestHint()', g.sandbox);
+  g.flushAllTimeouts();
+  await p;
+  assert.equal(g.byId.get('btn-hint').disabled, false, 'button re-enabled');
+  assert.ok(g.byId.get('hint-loader').classList.contains('hidden'), 'loader hidden again');
+});
+
+// G4: installPWA let a throwing prompt() reject unhandled and left the
+// consumed deferred prompt and visible button behind (first pass N7).
+test('G4a: installPWA cleans up when prompt() throws (already consumed)', async () => {
+  const g = loadGame();
+  const btn = g.sandbox.document.getElementById('pwa-install-btn');
+  btn.classList.remove('hidden');
+  g.sandbox.__dp = { prompt() { throw new Error('already shown'); }, userChoice: Promise.resolve({ outcome: 'accepted' }) };
+  vm.runInContext('deferredPrompt = __dp', g.sandbox);
+  await vm.runInContext('installPWA()', g.sandbox);
+  assert.ok(btn.classList.contains('hidden'), 'install button hidden after failure');
+  assert.equal(vm.runInContext('deferredPrompt === null', g.sandbox), true, 'deferred prompt cleared');
+});
+
+test('G4b: installPWA happy path clears prompt and hides button', async () => {
+  const g = loadGame();
+  const btn = g.sandbox.document.getElementById('pwa-install-btn');
+  btn.classList.remove('hidden');
+  let prompted = false;
+  g.sandbox.__dp = { prompt() { prompted = true; }, userChoice: Promise.resolve({ outcome: 'accepted' }) };
+  vm.runInContext('deferredPrompt = __dp', g.sandbox);
+  await vm.runInContext('installPWA()', g.sandbox);
+  assert.equal(prompted, true, 'prompt shown');
+  assert.ok(btn.classList.contains('hidden'), 'install button hidden');
+  assert.equal(vm.runInContext('deferredPrompt === null', g.sandbox), true, 'deferred prompt cleared');
+});
+
+// G5: battle log prepended without bound for the whole session (F13 bounded
+// it only across matches). Cap retained entries; newest stays first.
+test('G5: battle log keeps at most 100 entries', () => {
+  const g = loadGame(); g.resetState();
+  for (let i = 0; i < 150; i++) vm.runInContext(`log('entry ${i}')`, g.sandbox);
+  const logEl = g.byId.get('battle-log');
+  assert.equal(logEl.children.length, 100, 'oldest entries dropped');
+  assert.match(logEl.children[0].textContent, /entry 149/, 'newest entry kept first');
+});
+
+// G6: playTone handled a missing AudioContext (F6) but not a throwing
+// constructor. The throw propagated into executeMove after the board was
+// mutated but before scoring/turn passed, aborting the move.
+test('G6: throwing AudioContext constructor cannot break sound or moves', () => {
+  const g = loadGame(); g.resetState();
+  g.sandbox.AudioContext = class { constructor() { throw new Error('audio unavailable'); } };
+  assert.doesNotThrow(() => vm.runInContext('sfx.move()', g.sandbox));
+  g.api.setSize(8);
+  const board = g.emptyBoard(8); board[5][4] = 1; board[0][1] = 2;
+  g.api.state.board = board; g.api.state.turn = 1; g.api.state.timer = 15.0;
+  g.api.state.pieces = { 1: 1, 2: 1 };
+  vm.runInContext('executeMove({from:{r:5,c:4}, to:{r:4,c:4}, type:"move"})', g.sandbox);
+  assert.equal(g.api.state.turn, 2, 'move completed despite audio failure');
+});

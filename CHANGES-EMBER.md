@@ -246,3 +246,213 @@ Verification here is headless logic tests plus static checks only.
   or pushed; no git remotes were touched.
 
 
+---
+
+# Second fresh-eyes pass (Ember, appended)
+
+Fresh re-read of the whole tree after the F1-F14 pass above. The first
+pass fixes were not redone. Six new defects were found, reproduced with
+failing tests first, and fixed with the smallest correct change. No
+redesign, no new features, no layout or content changes. No git
+operations. No emulator.
+
+## Fixes applied (G-series)
+
+### G1. Stale selection survived into the next match (F1 class, new path)
+
+`initBoard()` reset scores, pieces, turn, `extraTurn`, and `lastMove`,
+but not `selected`/`validMoves`. Sequence: select a piece, pause, exit
+to menu, start a new match. The stale selection and destination
+highlights rendered in the fresh match, and clicking a stale highlight
+executed the old move object on the new board (including a phantom
+capture that decrements the opponent count without removing a piece).
+Fix: clear `selected` and `validMoves` in `initBoard()`.
+Pinned by test `G1` (pre-fix: stale `{r:5,c:4}` survived `initBoard()`).
+
+### G2. Resuming from pause started the turn timer on the AI turn
+
+`togglePause()` resume called `startTimer()` unconditionally. The timer
+is deliberately stopped while the AI thinks (`triggerAITurn` stops it),
+so pausing during the AI think and resuming restarted the clock against
+the AI with whatever time remained (the human's leftover). Overtime
+would deduct -5 from the AI score at <=5s, and at 0 `handleTimeout`
+could flip the turn out from under the pending AI move.
+Fix: on resume, skip `startTimer()` when `mode === 'ai' && turn === P2`;
+the AI move path (`startTurn`/`resetTimer`) restarts the clock for the
+human turn. PvP and human-turn resumes still restart the timer.
+Pinned by test `G2` (pre-fix: 1 interval after resume on the AI turn).
+
+### G3. Hint button could crash and stay disabled forever
+
+`requestHint()` had no `isPlaying` guard (unlike `handleCellClick` and
+`togglePause`) and restored the button/loader only on the success path.
+If activated before any match (empty `gameState.board = []` — reachable
+by keyboard focus under the menu overlay, which mouse users cannot
+click through), `getBestMove` threw inside `getValidMoves`, rejecting
+the async function and leaving the button disabled with the spinner
+visible permanently.
+Fix: early return when `!gameState.isPlaying`; compute the hint in
+`try/catch/finally` so the button and loader are always restored and a
+computation failure degrades to "No moves available."
+Pinned by tests `G3a`, `G3b` (pre-fix: TypeError reading row 0 of the
+empty board, button stuck).
+
+### G4. installPWA rejected unhandled when prompt() threw (was N7)
+
+If `deferredPrompt.prompt()` throws (already consumed/shown), the async
+function rejected before cleanup: the stale prompt stayed set and the
+INSTALL button stayed visible. First pass left this as minimal-diff;
+fixed now because the cleanup is two lines.
+Fix: wrap prompt + userChoice in `try/catch`; always clear
+`deferredPrompt` and hide the button afterwards.
+Pinned by tests `G4a` (throwing prompt) and `G4b` (happy-path regression).
+
+### G5. Battle log grew without bound within a session
+
+F13 cleared the log between matches, but entries accumulated forever
+inside a match/session (one per move and timeout). Fix: cap retained
+entries at 100 in `log()`, dropping the oldest; newest stays first.
+Pinned by test `G5` (150 logs -> exactly 100 children, newest first).
+
+### G6. Throwing AudioContext constructor could abort a move mid-execution
+
+F6 made creation lazy and handled a missing `AudioContext`, but a
+throwing constructor (restricted webview/embedded engines) propagated
+out of `playTone` into `executeMove` after the board was mutated but
+before scoring and the turn pass, aborting the move. Cosmetic sound
+must never break play (same rationale as F6).
+Fix: wrap creation/resume in `try/catch` and return silently on failure.
+Pinned by test `G6` (throwing stub: `sfx.move()` contained, move and
+turn flip still complete).
+
+## Found, not fixed (mechanism stated)
+
+- **N1 (extended) Speed bonus applies to every move, including retreat.**
+  First pass N1 restated the formula ambiguity (`floor(timer)` points
+  when a move lands with `timer > 5`). Corollary worth stating plainly:
+  an early retreat scores `-10 + floor(timer)`, which is net positive
+  at 15s left (+5) despite the "-10 Retreat" rules line. Changing the
+  formula alters scoring balance, so it stays as-is; the overtime side
+  matches the text exactly (F7).
+- **N2 (updated) Privacy text vs code.** `privacy.html` still says local
+  storage saves progress, settings, and high scores. Verified by grep:
+  the code uses no `localStorage` anywhere (`index.html`, `sw.js`);
+  match state is in-memory and reload loses it. One nuance since the
+  first pass: the service worker (`sw.js`, F5) now uses Cache Storage
+  for the app shell, so the policy's "browser cache" clause is partly
+  accurate — but no progress/scores/settings are stored. Wiring storage
+  is a new feature and rewriting the policy is a content change; both
+  out of scope here. Left for an owner decision (wire it or fix text).
+- **N3 CDN dependence (restated).** Tailwind Play CDN, FontAwesome CDN,
+  and Google Fonts still require network; page loads disclose the
+  device IP to those CDNs. Vendoring needs a build step. Unchanged.
+- **N4 Pinch zoom disabled (restated).** `maximum-scale=1.0,
+  user-scalable=no` remains. Accessibility cost, common game tradeoff.
+  Owner decision; unchanged.
+- **N5 Keyboard reach under overlays (extended).** Board cells remain
+  mouse/touch divs with no keyboard or ARIA play (first pass N5). New
+  detail: overlays block the mouse (inset-0, higher z-index), but
+  opacity/pointer-events do not remove elements from the tab order, so
+  keyboard focus can still reach controls under the main menu (for
+  example START MATCH after it fades out) and the floating buttons
+  under the ready/game-over overlays. G3 guards the one handler that
+  crashed on that path (hint). A full fix needs `inert`/`visibility`
+  handling plus a real-browser check; out of smallest-change scope.
+- **N6 Variant rules (restated).** 8-direction steps and jumps, retreat
+  -10, negative scores allowed, Hard AI depth 2. Matches the in-game
+  Rules modal. Untouched.
+- **Sideways-move cosmetics (new, harmless).** A sideways non-capture
+  has empty `logMsg`, so the battle log shows a bare "Blue "/"Red "
+  entry; a sideways move at <=5s left scores 0 and shows a white "0"
+  floater. No gameplay effect. Fixing means changing log/floater
+  wording (content), so left as-is.
+- **Battle-log visibility classes (new, unverified).** The log pane
+  carries both `hidden xl:block` and `flex flex-col`. Below xl, display
+  depends on the generated-CSS order of `hidden` vs `flex` (Tailwind
+  Play CDN runtime); at xl, `xl:block` may override `flex` and break
+  the flex-column sizing. Needs a real browser to verify; layout
+  changes are excluded from this pass. Found, not fixed.
+- **Redundant renders (new, harmless).** The non-combo path in
+  `executeMove` renders/updates HUD, calls `startTurn()`, then renders
+  and updates HUD again. Correctness is fine (and F2 depends on the
+  final render preceding the floating score); it is only wasted work.
+  Left alone.
+- **Hint race residual (cosmetic).** After G3, a move or timeout inside
+  the 50 ms hint wait means the hint is computed for the new
+  turn/board, and pausing in that window can leave highlights under
+  the pause menu. Overlays self-remove after 2 s. No state corruption.
+- **AI combo-gap clock (cosmetic).** In the AI capture-combo branch,
+  `resetTimer()` starts the clock for ~800 ms until `triggerAITurn`
+  stops it (display ticks 15.0 down to ~14.3 with no overlay shown).
+  No scoring effect (overtime starts at <=5s). Left alone.
+- **First-tone delay (restated from F6 mechanism).** `resume()` is
+  still not awaited, so a first tone can be silent on some engines.
+  Cosmetic; unchanged.
+- **No `<noscript>` (new, minor).** Without JavaScript the menu
+  buttons are dead and the board never renders. Noted only.
+- **Restated OK (re-verified this pass).** All 28 distinct
+  `getElementById` targets exist in the HTML (0 missing); all 11
+  inline `onclick` handlers are defined; the only `innerHTML`
+  assignments are clears (`= ''`), no interpolation remains; icons are
+  exactly 192x192 and 512x512 RGBA; `manifest.json` parses; duplicate
+  512px manifest entries (any + maskable) are valid; CRLF line endings
+  in `index.html` preserved through edits (1027 CRLF, 0 bare LF);
+  unused classes `tap-target`/`active-mode`, the duplicate `onclick`
+  branch in `renderBoard`, and static `#go-title` text remain harmless.
+
+## Tests (exact)
+
+The harness from the first pass (`tests/arcade.test.mjs`, Node built-in
+runner, no dependencies) was extended with 8 tests: G1, G2, G3a, G3b,
+G4a, G4b, G5, G6. Two G-test harness-access bugs found and fixed during
+verification (`byId.get` on elements the fixed code never creates;
+switched those assertions to `document.getElementById`) affected only
+the new tests, not the game.
+
+Run from repo root (`ARCADE-BLITZ/`):
+
+```
+node --test tests/arcade.test.mjs
+node --check sw.js
+```
+
+Environment observed: Node v24.21.0.
+
+- Before G-fixes (new tests against first-pass code): **30 tests,
+  23 pass, 7 fail.** The 7 failures were G1, G2, G3a, G3b, G4a, G5, G6,
+  each with the mechanism above (G4b happy-path regression passed).
+- After G-fixes: **30 tests, 30 pass, 0 fail.**
+- `node --check sw.js`: OK (no output, exit 0).
+- Inline game script extracted and `node --check`-ed: OK (exit 0).
+
+There is still no other test/build command in this repo (no
+`package.json`, Makefile, or CI config), so nothing else was run.
+
+## Unverified (plainly)
+
+- No browser run was made. Visual layout, Tailwind CDN class
+  generation (including the battle-log display-class question and
+  `animate-[pulse_2s_infinite]` keyframes), and real-device rendering
+  were not observed.
+- FontAwesome 6.0.0 renamed-icon aliases (`fa-user-friends`,
+  `fa-arrows-alt`, `fa-times`) were not verified against the served
+  CSS; if an alias is absent in 6.0.0 that icon silently does not
+  render. Needs a browser/network check.
+- No PWA install prompt, service-worker lifecycle, offline reload, or
+  iOS Safari behavior was exercised in a real browser.
+- No emulator was started (per brief). Touch behavior, AudioContext
+  output on a real device, keyboard tab-order behavior, and
+  performance were not measured.
+- CDN reachability from any target network was not tested.
+Verification here is headless logic tests plus static checks only.
+
+## Files changed (second pass)
+
+- Modified: `index.html` (G1-G6; CRLF endings preserved)
+- Modified: `tests/arcade.test.mjs` (8 new tests, 22 -> 30)
+- Modified: `CHANGES-EMBER.md` (this appended section; workspace-root
+  copy kept in sync)
+- Untouched: `sw.js`, `manifest.json`, `privacy.html`, `icon-192.png`,
+  `icon-512.png`
+- No credentials or keystores exist in the tree. Nothing was committed
+  or pushed; no git remotes were touched.

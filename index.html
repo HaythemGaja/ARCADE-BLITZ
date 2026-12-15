@@ -343,8 +343,12 @@
 
         async function installPWA() {
             if (!deferredPrompt) return;
-            deferredPrompt.prompt();
-            const { outcome } = await deferredPrompt.userChoice;
+            try {
+                deferredPrompt.prompt();
+                await deferredPrompt.userChoice;
+            } catch {
+                // Prompt already consumed/shown; cleanup below still runs.
+            }
             deferredPrompt = null;
             document.getElementById('pwa-install-btn').classList.add('hidden');
         }
@@ -381,12 +385,16 @@
         // --- SOUND ENGINE ---
         let audioCtx = null;
         const playTone = (freq, type, duration) => {
-            if (!audioCtx) {
-                const AC = window.AudioContext || window.webkitAudioContext;
-                if (!AC) return;
-                audioCtx = new AC();
+            try {
+                if (!audioCtx) {
+                    const AC = window.AudioContext || window.webkitAudioContext;
+                    if (!AC) return;
+                    audioCtx = new AC();
+                }
+                if(audioCtx.state === 'suspended') audioCtx.resume();
+            } catch {
+                return;
             }
-            if(audioCtx.state === 'suspended') audioCtx.resume();
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
             osc.type = type;
@@ -500,7 +508,7 @@
                 stopTimer();
                 pauseMenu.classList.remove('hidden');
             } else {
-                startTimer();
+                if (!(gameState.mode === 'ai' && gameState.turn === P2)) startTimer();
                 pauseMenu.classList.add('hidden');
             }
         }
@@ -536,6 +544,8 @@
             gameState.turn = P1;
             gameState.extraTurn = false;
             gameState.lastMove = null;
+            gameState.selected = null;
+            gameState.validMoves = [];
             document.getElementById('battle-log').innerHTML = '';
             updateHUD();
             log(`Match Initialized (${BOARD_SIZE}x${BOARD_SIZE})`);
@@ -846,6 +856,7 @@
         }
 
         async function requestHint() {
+            if (!gameState.isPlaying) return;
             if (gameState.mode === 'ai' && gameState.turn === P2) return;
             if (gameState.isPaused) return;
             if (!document.getElementById('ready-overlay').classList.contains('hidden')) return;
@@ -856,9 +867,15 @@
             loader.classList.remove('hidden');
             await new Promise(r => setTimeout(r, 50));
 
-            const hintMove = getBestMove(gameState.board, gameState.turn, 2);
-            loader.classList.add('hidden');
-            btn.disabled = false;
+            let hintMove = null;
+            try {
+                hintMove = getBestMove(gameState.board, gameState.turn, 2);
+            } catch {
+                hintMove = null;
+            } finally {
+                loader.classList.add('hidden');
+                btn.disabled = false;
+            }
 
             if (hintMove) {
                 highlightHint(hintMove);
@@ -982,6 +999,11 @@
             entry.appendChild(stamp);
             entry.appendChild(document.createTextNode(msg));
             logEl.prepend(entry);
+            while (logEl.children.length > 100) {
+                const last = logEl.children[logEl.children.length - 1];
+                if (!last) break;
+                last.remove();
+            }
         }
 
         function endGame(winnerOverride) {
