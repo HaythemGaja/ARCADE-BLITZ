@@ -1,7 +1,7 @@
 {
   "name": "Arcade Blitz Checkers",
   "short_name": "ArcadeBlitz",
-  "description": "Fast-paced arcade checkers with power-ups and local AI. Play against CPU or friends.",
+  "description": "Fast-paced arcade checkers with timer bonuses and local AI. Play against CPU or friends.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

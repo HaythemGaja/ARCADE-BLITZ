@@ -565,3 +565,65 @@ test('G6: throwing AudioContext constructor cannot break sound or moves', () => 
   vm.runInContext('executeMove({from:{r:5,c:4}, to:{r:4,c:4}, type:"move"})', g.sandbox);
   assert.equal(g.api.state.turn, 2, 'move completed despite audio failure');
 });
+
+// ---------- third pass (H-series: themes clean-checkout / README / hittable logic) ----------
+
+// H1a: triggerAITurn only re-checked isPlaying after its think wait. Exiting
+// to the menu and starting a new match inside that window (pause -> exit ->
+// START MATCH -> GO! during the 800 ms AI think, or the scheduled combo-gap
+// call) left a stale continuation that executed a P2 move object on the fresh
+// board with player = gameState.turn (P1), corrupting pieces/scores.
+test('H1a: stale AI turn cannot move on a restarted match', async () => {
+  const g = loadGame(); g.resetState();
+  g.api.setSize(8);
+  const old = g.emptyBoard(8); old[2][3] = 2; old[6][6] = 1;
+  g.api.state.board = old; g.api.state.mode = 'ai'; g.api.state.turn = 2;
+  g.api.state.isPlaying = true; g.api.state.isPaused = false;
+  g.api.state.difficulty = 'hard'; g.api.state.pieces = { 1: 1, 2: 1 };
+  const p = vm.runInContext('triggerAITurn()', g.sandbox);
+  // Restart a new match inside the think window: human (P1) to move again.
+  const fresh = g.emptyBoard(8); fresh[2][3] = 2; fresh[3][3] = 1;
+  g.api.state.board = fresh; g.api.state.turn = 1;
+  g.api.state.isPlaying = true; g.api.state.pieces = { 1: 1, 2: 1 };
+  const freshCopy = JSON.stringify(fresh);
+  g.flushAllTimeouts();
+  await p;
+  assert.equal(JSON.stringify(g.api.state.board), freshCopy, 'stale AI move must not execute on the new board');
+  assert.equal(g.api.state.pieces[1], 1);
+  assert.equal(g.api.state.pieces[2], 1);
+});
+
+test('H1b: triggerAITurn invoked on the human turn is a no-op', async () => {
+  const g = loadGame(); g.resetState();
+  g.api.setSize(8);
+  const board = g.emptyBoard(8); board[2][3] = 2; board[3][3] = 1;
+  g.api.state.board = board; g.api.state.mode = 'ai'; g.api.state.turn = 1;
+  g.api.state.isPlaying = true; g.api.state.isPaused = false;
+  g.api.state.difficulty = 'hard'; g.api.state.pieces = { 1: 1, 2: 1 };
+  const before = JSON.stringify(board);
+  const p = vm.runInContext('triggerAITurn()', g.sandbox);
+  g.flushAllTimeouts();
+  await p;
+  assert.equal(JSON.stringify(g.api.state.board), before, 'no move executed on the human turn');
+  assert.ok(g.sandbox.document.getElementById('ai-thinking').classList.contains('hidden'), 'thinking overlay never shown');
+});
+
+// H2a: a clean checkout had no README, so nothing documents how to run the
+// game (static file / local server for PWA) or how to run the tests.
+test('H2a: README documents how to run the game and the tests', () => {
+  const readmePath = join(root, 'README.md');
+  assert.ok(existsSync(readmePath), 'README.md present for a clean checkout');
+  const readme = readFileSync(readmePath, 'utf8');
+  assert.match(readme, /index\.html/, 'README names the entry point');
+  assert.match(readme, /node --test tests\/arcade\.test\.mjs/, 'README gives the exact test command');
+});
+
+// H2b: meta + manifest descriptions advertised "power-ups"; no power-up
+// mechanic exists in the rules or code (only timer bonuses, captures, hint).
+test('H2b: meta and manifest descriptions claim no power-ups', () => {
+  const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'));
+  assert.ok(!/power-?ups?/i.test(manifest.description), `manifest description accurate, got: ${manifest.description}`);
+  const meta = indexHtml.match(/<meta name="description" content="([^"]+)"/);
+  assert.ok(meta, 'meta description present');
+  assert.ok(!/power-?ups?/i.test(meta[1]), `meta description accurate, got: ${meta[1]}`);
+});

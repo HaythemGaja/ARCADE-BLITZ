@@ -456,3 +456,134 @@ Verification here is headless logic tests plus static checks only.
   `icon-512.png`
 - No credentials or keystores exist in the tree. Nothing was committed
   or pushed; no git remotes were touched.
+
+---
+
+# Targeted third pass (Ember, appended)
+
+Scope restricted to three themes: clean-checkout buildability, README
+accuracy, and game-logic defects a player can hit. Pass 1+2 fixes above
+were not redone. Two defects cleared the bar; both were reproduced with
+failing tests first. No redesign, no new features. No git operations.
+No emulator.
+
+## Fixes applied (H-series)
+
+### H1. Stale AI turn could move on a restarted match
+
+`triggerAITurn()` re-checked only `isPlaying` after its 800 ms think
+wait (and the pause poll). Exiting to the menu and starting a new match
+inside that window — pause → EXIT TO MENU → START MATCH → GO! during
+the AI think, or the combo-gap `setTimeout(triggerAITurn, 800)` firing
+after a restart — left a stale continuation that computed a P2 move on
+the fresh board and executed it with `player = gameState.turn` (P1):
+the P2 piece was removed, a P1 piece appeared on the destination, the
+jumped P1 piece was deleted, and piece counts decremented the wrong
+side. Observed pre-fix on a fresh board: `1` appeared at (4,3) while
+the pieces at (2,3) and (3,3) vanished without the human moving.
+Fix: guard at entry (`!isPlaying || mode !== 'ai' || turn !== P2`
+returns before stopping the timer or showing the overlay) and the
+same check after the waits (hides the overlay and returns). Legitimate
+calls from `startTurn()` and the combo branch always have turn P2 in
+AI mode, so normal play is unchanged.
+Pinned by tests `H1a` (restart inside the think window) and `H1b`
+(invocation on the human turn is a no-op).
+
+### H2. No README; descriptions advertised a mechanic that does not exist
+
+A clean checkout contained no `README.md`, so nothing documented how
+to run the game (open `index.html`, or serve statically for PWA) or
+how to run the tests. Separately, the meta description and
+`manifest.json` description both promised "power-ups"; no power-up
+mechanic exists in the rules or code (only timer bonuses/penalties,
+captures, combos, and the hint button).
+Fix: added `README.md` (entry point, static-server command, CDN and
+http(s)/PWA limits, in-memory state, exact test commands, file list)
+and changed both descriptions to "timer bonuses". The word "power-ups"
+now appears nowhere in `index.html` or `manifest.json`.
+Pinned by tests `H2a` and `H2b`.
+
+## Found, not fixed (mechanism stated)
+
+- **Privacy page unlinked in-game.** `privacy.html` exists and is in
+  the service-worker app shell, but `index.html` contains no link to
+  it (grep: no `privacy` reference), so players cannot reach it from
+  the UI. The new `README.md` links the file list entry only. Adding
+  an in-game link is a layout/content change for the owner. The
+  policy-text vs code gap (no `localStorage` anywhere) is pass 1/2
+  item N2, unchanged.
+- **Keyboard-under-overlay extensions of pass 2 N5.** `launchGame()`
+  does not hide the game-over, pause, or rules overlays, so keyboard
+  activation of START MATCH beneath the game-over screen would leave
+  GO! covered (recoverable via the visible MAIN MENU button). The
+  timer tick checks the ready overlay and pause state but not the
+  rules modal; for mouse users the rules are reachable only from the
+  menu or pause, where the timer is already stopped, so this needs
+  the keyboard path. The general fix (`inert`/visibility handling)
+  still needs a real-browser check, as stated in pass 2. No change.
+- **Restated OK (re-verified this pass).** Clean copy (game files +
+  tests only, copied to a fresh directory) runs the full suite green
+  and serves every local asset over HTTP (see Tests). Icons are
+  exactly 192x192 and 512x512 RGBA (color type 6); `manifest.json`
+  parses; all 28 distinct `getElementById` targets exist; all 11
+  inline `onclick` handlers are defined; every local `src`/`href`
+  target exists; `index.html` CRLF endings preserved (1028 CRLF,
+  0 bare LF). No build step is needed to play, and the tests need
+  only Node's built-in runner.
+
+## Tests (exact)
+
+The harness (`tests/arcade.test.mjs`, Node built-in runner, no
+dependencies) was extended with 4 tests: H1a, H1b, H2a, H2b.
+
+Run from repo root (`ARCADE-BLITZ/`):
+
+```
+node --test tests/arcade.test.mjs
+node --check sw.js
+```
+
+Environment observed: Node v24.21.0.
+
+- Before H-fixes (new tests against pass-2 code): **34 tests,
+  30 pass, 4 fail** (H1a, H1b, H2a, H2b, each with the mechanism
+  above; H1a/H1b showed the corrupted board verbatim).
+- After H-fixes: **34 tests, 34 pass, 0 fail.**
+- `node --check sw.js`: OK (exit 0). Inline game script extracted
+  and `node --check`-ed: OK (exit 0).
+- Clean-copy run (fresh directory with only the game files, icons,
+  README, and tests): **34 tests, 34 pass, 0 fail**; `node --check
+  sw.js` OK; headless HTTP serve smoke returned 200 for `/`,
+  `/index.html`, `/manifest.json`, `/sw.js`, `/privacy.html`, both
+  icons, `/README.md`, and the test file.
+- One test-harness bug was found and fixed during verification
+  (H1b read the thinking-overlay stub via the by-id map before the
+  fixed code ever created it; switched to `getElementById`). It
+  affected only the new test, not the game.
+
+There is still no other test/build command in this repo (no
+`package.json`, Makefile, or CI config), so nothing else was run.
+
+## Unverified (plainly)
+
+- No browser run was made. Visual layout, Tailwind CDN class
+  generation, service-worker lifecycle/offline reload, PWA install
+  prompt, and real-device touch/audio were not observed. The HTTP
+  serve smoke above is a headless fetch only, not a browser check.
+- Keyboard tab-order behavior under overlays was not exercised in a
+  real browser; the N5-extension mechanisms above are code traces.
+- No emulator was started (per brief). CDN reachability from any
+  target network was not tested.
+Verification here is headless logic tests plus static checks only.
+
+## Files changed (third pass)
+
+- Modified: `index.html` (H1 guards; meta description; CRLF preserved)
+- Modified: `manifest.json` (description wording)
+- Added: `README.md`
+- Modified: `tests/arcade.test.mjs` (4 new tests, 30 -> 34)
+- Modified: `CHANGES-EMBER.md` (this appended section; workspace-root
+  copy kept in sync)
+- Untouched: `sw.js`, `privacy.html`, `icon-192.png`, `icon-512.png`
+- No credentials or keystores exist in the tree. Nothing was committed
+  or pushed; no git remotes were touched.

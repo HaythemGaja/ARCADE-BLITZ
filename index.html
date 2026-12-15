@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     
     <title>Arcade Blitz Checkers</title>
-    <meta name="description" content="Fast-paced arcade checkers with power-ups and local AI.">
+    <meta name="description" content="Fast-paced arcade checkers with timer bonuses and local AI.">
     <meta name="theme-color" content="#3b82f6">
     <link rel="icon" type="image/png" href="icon-192.png">
     
@@ -822,6 +822,7 @@
         }
 
         async function triggerAITurn() {
+            if (!gameState.isPlaying || gameState.mode !== 'ai' || gameState.turn !== P2) return;
             stopTimer();
             document.getElementById('ai-thinking').classList.remove('hidden');
             await new Promise(r => setTimeout(r, 800));
@@ -829,7 +830,7 @@
             while (gameState.isPlaying && gameState.isPaused) {
                 await new Promise(r => setTimeout(r, 100));
             }
-            if (!gameState.isPlaying) {
+            if (!gameState.isPlaying || gameState.mode !== 'ai' || gameState.turn !== P2) {
                 document.getElementById('ai-thinking').classList.add('hidden');
                 return;
             }
