@@ -30,6 +30,10 @@ class El {
     this.offsetTop = 0;
     this.onclick = null;
     this.disabled = false;
+    this._listeners = {};
+    this._attrs = {};
+    this.ownerDocument = null;
+    this._focused = false;
     const self = this;
     this.classList = {
       add: (...cs) => cs.forEach(c => self._cls.add(c)),
@@ -53,6 +57,14 @@ class El {
     this._html = String(v);
     if (v === '') { this.children = []; this._text = ''; }
   }
+  addEventListener(type, fn) { (this._listeners[type] ||= []).push(fn); }
+  removeEventListener() {}
+  dispatch(type, event = {}) { (this._listeners[type] || []).slice().forEach(fn => fn(event)); }
+  setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'tabindex') this.tabIndex = parseInt(v, 10); }
+  getAttribute(k) { return k in this._attrs ? this._attrs[k] : null; }
+  removeAttribute(k) { delete this._attrs[k]; }
+  focus() { this._focused = true; if (this.ownerDocument) this.ownerDocument.activeElement = this; }
+  blur() { this._focused = false; if (this.ownerDocument && this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null; }
   appendChild(ch) {
     ch.parent = this;
     this.children.push(ch);
@@ -85,17 +97,19 @@ function loadGame() {
     'hint-loader': ['hidden'], 'difficulty-select': ['hidden'],
   };
   const documentStub = {
+    activeElement: null,
     getElementById(id) {
       if (!byId.has(id)) {
         const el = new El('div');
         el.id = id;
+        el.ownerDocument = documentStub;
         (seed[id] || []).forEach(c => el._cls.add(c));
         if (id === 'board') el._isBoard = true;
         byId.set(id, el);
       }
       return byId.get(id);
     },
-    createElement: tag => new El(tag),
+    createElement: tag => { const e = new El(tag); e.ownerDocument = documentStub; return e; },
     createTextNode: t => ({ nodeType: 3, textContent: String(t), children: [], parent: null }),
     querySelectorAll(sel) {
       if (sel === '.diff-btn') return ['easy', 'medium', 'hard'].map(v => { const e = new El('button'); e.dataset.val = v; return e; });
@@ -626,4 +640,273 @@ test('H2b: meta and manifest descriptions claim no power-ups', () => {
   const meta = indexHtml.match(/<meta name="description" content="([^"]+)"/);
   assert.ok(meta, 'meta description present');
   assert.ok(!/power-?ups?/i.test(meta[1]), `meta description accurate, got: ${meta[1]}`);
+});
+
+// ---------- fourth pass (J-series: performance + accessibility only) ----------
+
+function keyEvent(key) {
+  return { key, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+}
+
+// J1: viewport locked zoom (maximum-scale=1, user-scalable=no). Pinch zoom is
+// the low-vision user's way to read the board; the lock removes it entirely.
+test('J1: viewport does not disable user zoom', () => {
+  const meta = indexHtml.match(/<meta name="viewport" content="([^"]+)"/);
+  assert.ok(meta, 'viewport meta present');
+  assert.match(meta[1], /width=device-width/, 'device width kept');
+  assert.ok(!/maximum-scale/.test(meta[1]), `no maximum-scale lock, got: ${meta[1]}`);
+  assert.ok(!/user-scalable\s*=\s*no/.test(meta[1]), `no user-scalable=no, got: ${meta[1]}`);
+});
+
+// J2a: board cells were mouse-only divs (no tabindex/role/key handler), so the
+// entire game was unreachable by keyboard. Cells need roving tabindex (one tab
+// stop), a button role, and a label naming square/piece/destination kind.
+test('J2a: cells are keyboard-focusable (roving tabindex) with descriptive labels', () => {
+  const g = loadGame(); g.resetState();
+  g.api.setSize(8);
+  const board = g.emptyBoard(8); board[5][4] = 1; board[4][4] = 2; board[0][1] = 2;
+  g.api.state.board = board; g.api.state.turn = 1;
+  g.api.state.selected = { r: 5, c: 4 };
+  g.api.state.validMoves = vm.runInContext(
+    'getValidMoves(gameState.board, 1).filter(m => m.from.r===5 && m.from.c===4)', g.sandbox);
+  vm.runInContext('renderBoard()', g.sandbox);
+  const boardEl = g.byId.get('board');
+  assert.equal(boardEl.children.length, 64, '64 cells rendered');
+  const tabbable = boardEl.children.filter(ch => ch.tabIndex === 0);
+  assert.equal(tabbable.length, 1, 'exactly one roving tab stop in the grid');
+  assert.ok(boardEl.children.every(ch => ch.getAttribute('role') === 'button'), 'every cell has button role');
+  assert.match(boardEl.children[5 * 8 + 4].getAttribute('aria-label') || '', /Row 6 column 5, blue piece, selected/);
+  assert.match(boardEl.children[3 * 8 + 4].getAttribute('aria-label') || '', /capture move/, 'capture destination labelled');
+  assert.match(boardEl.children[4 * 8 + 3].getAttribute('aria-label') || '', /valid move/, 'step destination labelled');
+  assert.match(boardEl.children[4 * 8 + 4].getAttribute('aria-label') || '', /red piece/);
+});
+
+// J2b: full keyboard play path: Enter selects, arrows move focus, Enter on the
+// destination executes the move, and focus survives the board rebuild (the
+// focused node is destroyed by renderBoard, so focus must be restored to the
+// same square). Arrows clamp at edges instead of wrapping or crashing.
+test('J2b: keyboard select + arrow + move works and focus follows the rebuild', () => {
+  const g = loadGame(); g.resetState();
+  g.api.setSize(8);
+  const board = g.emptyBoard(8); board[5][4] = 1; board[0][1] = 2;
+  g.api.state.board = board; g.api.state.turn = 1; g.api.state.timer = 15.0;
+  g.api.state.pieces = { 1: 1, 2: 1 };
+  vm.runInContext('renderBoard()', g.sandbox);
+  const doc = g.sandbox.document;
+  const cellAt = (r, c) => doc.getElementById('board').children[r * 8 + c];
+
+  cellAt(5, 4).focus();
+  cellAt(5, 4).dispatch('keydown', keyEvent('Enter'));
+  assert.deepEqual({ ...g.api.state.selected }, { r: 5, c: 4 }, 'Enter selects the piece');
+  assert.equal(doc.activeElement, cellAt(5, 4), 'focus restored to same square after select re-render');
+
+  cellAt(5, 4).dispatch('keydown', keyEvent('ArrowUp'));
+  assert.equal(doc.activeElement, cellAt(4, 4), 'ArrowUp moves focus one square');
+  cellAt(4, 4).dispatch('keydown', keyEvent('ArrowLeft'));
+  assert.equal(doc.activeElement, cellAt(4, 3), 'ArrowLeft moves focus one square');
+
+  // Edge clamp: ArrowLeft at column 0 stays put.
+  cellAt(4, 3).dispatch('keydown', keyEvent('ArrowLeft'));
+  cellAt(4, 2).dispatch('keydown', keyEvent('ArrowLeft'));
+  cellAt(4, 1).dispatch('keydown', keyEvent('ArrowLeft'));
+  cellAt(4, 0).dispatch('keydown', keyEvent('ArrowLeft'));
+  assert.equal(doc.activeElement, cellAt(4, 0), 'focus clamps at the board edge');
+  assert.equal(cellAt(4, 0).tabIndex, 0, 'roving tab stop follows arrow focus');
+
+  // Walk back to the destination (4,4) and activate with Space.
+  cellAt(4, 0).dispatch('keydown', keyEvent('ArrowRight'));
+  cellAt(4, 1).dispatch('keydown', keyEvent('ArrowRight'));
+  cellAt(4, 2).dispatch('keydown', keyEvent('ArrowRight'));
+  cellAt(4, 3).dispatch('keydown', keyEvent('ArrowRight'));
+  assert.equal(doc.activeElement, cellAt(4, 4));
+  const ev = keyEvent(' ');
+  cellAt(4, 4).dispatch('keydown', ev);
+  assert.equal(ev.defaultPrevented, true, 'Space activation prevents page scroll');
+  assert.equal(g.api.state.board[4][4], 1, 'keyboard move executed');
+  assert.equal(g.api.state.board[5][4], 0);
+  assert.equal(g.api.state.turn, 2, 'turn passed after keyboard move');
+  assert.equal(doc.activeElement, cellAt(4, 4), 'focus restored to destination after move re-render');
+});
+
+// J3a: opacity-hidden layers (main menu faded out, game container faded out)
+// stayed in the tab order: keyboard focus could land on invisible controls
+// (START MATCH under the menu, stale board cells under the menu). Inert must
+// track those states, and launching must not leave GO! covered by a stale
+// rules/pause/game-over overlay.
+test('J3a: inert tracks menu/board visibility; launch clears stale overlays', () => {
+  const g = loadGame(); g.resetState();
+  g.api.setSize(8);
+  const doc = g.sandbox.document;
+  for (const id of ['rules-modal', 'pause-menu', 'game-over-screen']) {
+    doc.getElementById(id).classList.remove('hidden');
+  }
+  vm.runInContext('launchGame()', g.sandbox);
+  assert.equal(doc.getElementById('main-menu').inert, true, 'faded menu is inert');
+  assert.equal(doc.getElementById('game-container').inert, false, 'board live after launch');
+  assert.equal(doc.getElementById('btn-pause').inert, false, 'pause button live in game');
+  assert.equal(doc.getElementById('btn-hint').inert, false, 'hint button live in game');
+  for (const id of ['rules-modal', 'pause-menu', 'game-over-screen']) {
+    assert.ok(doc.getElementById(id).classList.contains('hidden'), `${id} hidden after launch`);
+  }
+  vm.runInContext('showMainMenu()', g.sandbox);
+  assert.equal(doc.getElementById('main-menu').inert, false, 'menu live again');
+  assert.equal(doc.getElementById('game-container').inert, true, 'faded board is inert');
+  assert.equal(doc.getElementById('btn-pause').inert, true, 'pause button inert under menu');
+  assert.equal(doc.getElementById('btn-hint').inert, true, 'hint button inert under menu');
+});
+
+// J3b: initial HTML state must match the state machine (menu up at load): the
+// faded game container and the floating buttons it covers start inert.
+test('J3b: initially hidden layers start inert in HTML; board has a group label', () => {
+  const container = indexHtml.match(/<div id="game-container"[^>]*>/)?.[0] || '';
+  assert.match(container, /\binert\b/, 'game-container starts inert under the menu');
+  const pause = indexHtml.match(/<button[^>]*id="btn-pause"[^>]*>/)?.[0] || '';
+  assert.ok(pause, 'pause button has an id');
+  assert.match(pause, /\binert\b/, 'pause button starts inert under the menu');
+  const hint = indexHtml.match(/<button[^>]*id="btn-hint"[^>]*>/)?.[0] || '';
+  assert.match(hint, /\binert\b/, 'hint button starts inert under the menu');
+  const menu = indexHtml.match(/<div id="main-menu"[^>]*>/)?.[0] || '';
+  assert.ok(!/\binert\b/.test(menu), 'visible main menu is not inert');
+  const board = indexHtml.match(/<div id="board"[^>]*>/)?.[0] || '';
+  assert.match(board, /role="group"/, 'board is a labelled group');
+  assert.match(board, /aria-label="[^"]+"/, 'board group has an accessible name');
+});
+
+// J4: icon-only buttons had no accessible name (rules close had neither text,
+// aria-label, nor title; pause/hint relied on title alone).
+test('J4: icon-only buttons carry aria-labels', () => {
+  const pause = indexHtml.match(/<button[^>]*id="btn-pause"[^>]*>/)?.[0] || '';
+  assert.match(pause, /aria-label="Pause Game"/);
+  const hint = indexHtml.match(/<button[^>]*id="btn-hint"[^>]*>/)?.[0] || '';
+  assert.match(hint, /aria-label="Smart Hint"/);
+  const close = indexHtml.match(/<button[^>]*onclick="hideRules\(\)"[^>]*>/)?.[0] || '';
+  assert.match(close, /aria-label="Close rules"/, `rules close labelled, got: ${close}`);
+});
+
+// J5a: selected mode/difficulty/size was conveyed by colour classes only.
+test('J5a: toggle buttons start with correct aria-pressed in HTML', () => {
+  const tagFor = (re) => indexHtml.match(re)?.[0] || '';
+  assert.match(tagFor(/<button[^>]*id="btn-pvp"[^>]*>/), /aria-pressed="true"/, 'PvP pressed by default');
+  assert.match(tagFor(/<button[^>]*id="btn-ai"[^>]*>/), /aria-pressed="false"/);
+  assert.match(tagFor(/<button[^>]*data-val="easy"[^>]*>/), /aria-pressed="false"/);
+  assert.match(tagFor(/<button[^>]*data-val="medium"[^>]*>/), /aria-pressed="true"/, 'medium is the default difficulty');
+  assert.match(tagFor(/<button[^>]*data-val="hard"[^>]*>/), /aria-pressed="false"/);
+  assert.match(tagFor(/<button[^>]*data-val="6"[^>]*>/), /aria-pressed="false"/);
+  assert.match(tagFor(/<button[^>]*data-val="8"[^>]*>/), /aria-pressed="true"/, '8x8 is the default size');
+  assert.match(tagFor(/<button[^>]*data-val="10"[^>]*>/), /aria-pressed="false"/);
+});
+
+// J5b: select functions must keep aria-pressed in sync with the selection.
+test('J5b: aria-pressed follows mode/difficulty/size selection', () => {
+  const g = loadGame(); g.resetState();
+  vm.runInContext("selectMode('ai')", g.sandbox);
+  assert.equal(g.byId.get('btn-ai').getAttribute('aria-pressed'), 'true');
+  assert.equal(g.byId.get('btn-pvp').getAttribute('aria-pressed'), 'false');
+  vm.runInContext("selectMode('pvp')", g.sandbox);
+  assert.equal(g.byId.get('btn-pvp').getAttribute('aria-pressed'), 'true');
+  assert.equal(g.byId.get('btn-ai').getAttribute('aria-pressed'), 'false');
+
+  const diffBtns = ['easy', 'medium', 'hard'].map(v => { const e = new El('button'); e.dataset.val = v; return e; });
+  const sizeBtns = [6, 8, 10].map(v => { const e = new El('button'); e.dataset.val = String(v); return e; });
+  g.sandbox.document.querySelectorAll = (sel) => sel === '.diff-btn' ? diffBtns : sel === '.size-btn' ? sizeBtns : [];
+  vm.runInContext("selectDiff('hard')", g.sandbox);
+  assert.deepEqual(diffBtns.map(b => b.getAttribute('aria-pressed')), ['false', 'false', 'true']);
+  vm.runInContext('selectSize(6)', g.sandbox);
+  assert.deepEqual(sizeBtns.map(b => b.getAttribute('aria-pressed')), ['true', 'false', 'false']);
+});
+
+// J6: computed WCAG contrast failures (Tailwind palette hex, solid bgs):
+// white on green-500 GO! 2.28 (need 3.0 large), white on amber-500 hint icon
+// 2.15 (need 3.0 non-text), white on emerald-600 RESUME/INSTALL 3.77 (need
+// 4.5 normal), slate-500 log timestamps 3.19 on glass (need 4.5). Same-hue
+// shade steps that pass in both rest and hover states.
+test('J6: primary controls use contrast-passing same-hue shades', () => {
+  const go = indexHtml.match(/<button[^>]*onclick="beginMatch\(\)"[^>]*>/)?.[0] || '';
+  assert.match(go, /bg-green-700/, 'GO base passes (white/green-700 = 5.02)');
+  assert.match(go, /hover:bg-green-600/, 'GO hover passes (white/green-600 = 3.30, large text)');
+  const hint = indexHtml.match(/<button[^>]*id="btn-hint"[^>]*>/)?.[0] || '';
+  assert.match(hint, /bg-amber-700/, 'hint base passes (white/amber-700 = 5.02)');
+  assert.match(hint, /hover:bg-amber-600/, 'hint hover passes (white/amber-600 = 3.19)');
+  assert.ok(!indexHtml.includes(' bg-emerald-600 '), 'no emerald-600 base button remains (3.77 < 4.5; hover: token allowed)');
+  assert.equal((indexHtml.match(/bg-emerald-700/g) || []).length, 2, 'INSTALL + RESUME use emerald-700 (5.48)');
+  assert.ok(!indexHtml.includes('text-slate-500'), 'log timestamps no longer slate-500 (3.19 < 4.5)');
+});
+
+// J7: executeMove rebuilt the whole board twice per normal move (inner render
+// in the non-combo branch, then the unconditional render). Count board clears.
+test('J7: a normal move renders the board exactly once', () => {
+  const g = loadGame(); g.resetState();
+  g.api.setSize(8);
+  const board = g.emptyBoard(8); board[5][4] = 1; board[0][1] = 2;
+  g.api.state.board = board; g.api.state.turn = 1; g.api.state.timer = 15.0;
+  g.api.state.pieces = { 1: 1, 2: 1 };
+  const boardEl = g.sandbox.document.getElementById('board');
+  let clears = 0;
+  const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(boardEl), 'innerHTML');
+  Object.defineProperty(boardEl, 'innerHTML', {
+    configurable: true,
+    get() { return desc.get.call(boardEl); },
+    set(v) { if (v === '') clears++; desc.set.call(boardEl, v); },
+  });
+  vm.runInContext('executeMove({from:{r:5,c:4},to:{r:4,c:4},type:"move"})', g.sandbox);
+  assert.equal(clears, 1, 'board rebuilt once, not twice');
+  assert.equal(g.api.state.turn, 2, 'turn still passes');
+  const floaters = boardEl.children.filter(ch => (ch.className || '').includes('floating-score'));
+  assert.equal(floaters.length, 1, 'floating score still survives the single render');
+});
+
+// J8: updateTimerVisuals assigned the identical className on every 100 ms
+// tick (~150 assignments/turn, ~100 of them byte-identical no-ops).
+test('J8: timer visuals repaint className only when the colour zone changes', () => {
+  const g = loadGame(); g.resetState();
+  g.api.setSize(8);
+  g.api.state.board = g.emptyBoard(8);
+  g.api.state.board[5][4] = 1; g.api.state.board[2][3] = 2;
+  g.api.state.turn = 1; g.api.state.mode = 'pvp'; g.api.state.pieces = { 1: 1, 2: 1 };
+  vm.runInContext('resetTimer()', g.sandbox);
+  const el = g.byId.get('timer-display');
+  let sets = 0;
+  const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'className');
+  Object.defineProperty(el, 'className', {
+    configurable: true,
+    get() { return desc.get.call(el); },
+    set(v) { sets++; desc.set.call(el, v); },
+  });
+  const cb = [...g.intervals.values()][0];
+  assert.ok(cb, 'interval registered');
+  for (let i = 0; i < 101; i++) cb(); // 15.0s -> ~4.9s (float drift: tick 100 reads 5.0000000000000355): one zone change
+  assert.equal(sets, 1, 'identical className assignments skipped');
+  assert.match(el.className, /text-red-500/, 'red zone class applied at <=5s');
+});
+
+// J10: turn changes (move, combo, timeout skip) were visual-only text swaps.
+// A screen-reader player operating the board by keyboard had no announcement
+// that the turn flipped. The badge is a polite live region; the 0.1s timer
+// text must stay silent. The board group label names the keyboard controls.
+test('J10: turn badge is a polite live region; timer text stays silent; board label explains keys', () => {
+  const badge = indexHtml.match(/<div id="turn-badge"[^>]*>/)?.[0] || '';
+  assert.match(badge, /aria-live="polite"/, 'turn badge announces turn changes');
+  const timer = indexHtml.match(/<span id="timer-display"[^>]*>/)?.[0] || '';
+  assert.match(timer, /aria-live="off"/, 'countdown text is not a live region');
+  const board = indexHtml.match(/<div id="board"[^>]*>/)?.[0] || '';
+  assert.match(board, /Arrow keys/, 'board label explains arrow-key navigation');
+  assert.match(board, /Enter/, 'board label explains activation key');
+  const g = loadGame(); g.resetState();
+  g.api.state.turn = 1;
+  vm.runInContext('updateHUD()', g.sandbox);
+  assert.match(g.byId.get('turn-badge').innerText, /BLUE TURN/);
+  g.api.state.turn = 2;
+  vm.runInContext('updateHUD()', g.sandbox);
+  assert.match(g.byId.get('turn-badge').innerText, /RED TURN/);
+});
+
+// J9: infinite pulse animations ran unconditionally and focus had no author
+// style (relying entirely on UA defaults). Reduced-motion must stop the
+// non-essential pulsing; focus-visible needs an explicit visible outline.
+test('J9: reduced-motion media query stops pulses; focus-visible outline styled', () => {
+  assert.match(indexHtml, /@media \(prefers-reduced-motion: reduce\)/, 'reduced-motion block present');
+  const block = indexHtml.match(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n        \}/)?.[1] || '';
+  assert.match(block, /animation:\s*none/, 'pulses disabled under reduced motion');
+  assert.match(indexHtml, /\.cell:focus-visible\s*\{[^}]*outline/, 'cell focus outline styled');
+  assert.match(indexHtml, /button:focus-visible\s*\{[^}]*outline/, 'button focus outline styled');
 });

@@ -587,3 +587,318 @@ Verification here is headless logic tests plus static checks only.
 - Untouched: `sw.js`, `privacy.html`, `icon-192.png`, `icon-512.png`
 - No credentials or keystores exist in the tree. Nothing was committed
   or pushed; no git remotes were touched.
+
+---
+
+# Fourth pass — performance and accessibility only (Ember, appended)
+
+Scope restricted to measurable waste and unreachable controls. Pass 1-3
+fixes above were not redone; their deferred accessibility items N4 (zoom
+lock) and N5 (keyboard/ARIA, tab order under overlays) were re-measured
+under this theme and are settled below (J1, J2, J3). Every fix was
+reproduced with a failing test first. No redesign, no new game features:
+keyboard operation completes the existing cell click controls, it adds
+no capability a mouse user does not already have. The only visible
+changes are same-hue shade steps on four controls with computed WCAG
+contrast failures (J6) — disclosed here, each a one-token change if the
+owner prefers the original shades. No git operations. No emulator.
+
+Evidence baseline: grep of `index.html` found 0 occurrences of
+`tabindex`, `aria-`, `inert`, `role=`, `onkeydown`, `focus-visible`,
+`prefers-reduced-motion`, and 1 each of `maximum-scale` /
+`user-scalable=no`. Contrast ratios were computed (WCAG relative
+luminance) from the Tailwind palette hex values, which are the exact
+rendered colours for the solid-background buttons. Timings below are
+from the headless harness running the real game logic (DOM-light stub),
+so AI/move-generation timings are real CPU costs; render timings are
+structural counts, not browser paint times.
+
+## Fixes applied (J-series)
+
+### J1. Pinch zoom was disabled by the viewport meta (was N4)
+
+`maximum-scale=1.0, user-scalable=no` removed every user's ability to
+pinch-zoom the page — the low-vision path to reading the board.
+Fix: viewport is now `width=device-width, initial-scale=1.0` only.
+`touch-action: manipulation` on `body` still prevents double-tap zoom
+delays on controls, and `#board` keeps `touch-action: none` (see
+Found-not-fixed for the pinch-over-board residual).
+Pinned by test `J1`.
+
+### J2. The board was mouse-only; every cell is now keyboard-operable
+
+Cells were `<div>`s with `onclick` only (64–100 per board): a keyboard
+or switch user could not select a piece or move at all.
+Fix in `renderBoard()`: roving tabindex (exactly one cell is the tab
+stop, `kbCell`), `role="button"`, per-cell `aria-label` naming the
+square and its content (`Row 6 column 5, blue piece, selected`,
+`…, capture move`, `…, valid move`), and a `keydown` handler — Enter/
+Space activates exactly like a click (`handleCellClick` guards already
+cover paused/AI-turn/not-playing), arrow keys move focus one square
+with edge clamping and move the roving stop with it. Because every
+render destroys and recreates the cell nodes, `renderBoard()` captures
+the focused cell's square before wiping and restores focus to the same
+square afterwards, so Enter-select and Enter-move do not drop a
+keyboard user back to the top of the page. Mouse/touch paths are
+byte-identical (same classes, same `onclick` wiring). The board
+container is a labelled group (`role="group"`, J10 label text names
+the keys). One real-browser bug was caught in review before shipping
+and fixed: the first version called `.includes()` on
+`boardEl.children`, which is an `HTMLCollection` in browsers (no such
+method — the test stub's array hid it); it now uses
+`Array.from(boardEl.children).includes(...)`.
+Pinned by tests `J2a` (one tab stop, roles, labels) and `J2b` (full
+keyboard flow: focus, Enter select, arrows, edge clamp, Space move,
+focus restored across rebuilds).
+
+### J3. Opacity-hidden layers stayed in the tab order (extends pass-2 N5)
+
+The main menu and game container hide with `opacity-0` +
+`pointer-events-none` only, so their controls remained tabbable while
+invisible (START MATCH under the faded menu; stale board cells under
+the menu after exiting a match — now 100 potential stops with J2).
+Fix: `inert` tracks those states. Initial HTML: `#game-container`,
+`#btn-pause`, and `#btn-hint` start inert (covered by the menu at
+load). `launchGame()` sets `main-menu` inert, clears inert on the
+container and both floating buttons, and hides the rules/pause/
+game-over overlays (pass 3 note: a keyboard-activated START MATCH
+under the rules or game-over screen previously left GO! covered).
+`showMainMenu()` reverses all of it. The modal overlays themselves
+already used the `hidden` class (display:none removes them from tab
+order); the inert state machine is only needed where hiding was
+opacity-only. Engines without `inert` support ignore the
+attribute/property and fall back to the prior behaviour.
+Pinned by tests `J3a` (toggle behaviour + stale overlays hidden) and
+`J3b` (initial HTML states, board group label).
+
+### J4. Icon-only buttons had no accessible name
+
+The rules-close button (× icon) had no text, `aria-label`, or `title`
+— an unnamed control. The pause and hint buttons relied on `title`
+alone, which is not a reliable accessible name.
+Fix: `aria-label="Close rules"`, `aria-label="Pause Game"` (plus new
+`id="btn-pause"`), `aria-label="Smart Hint"`; titles kept unchanged.
+Pinned by test `J4`.
+
+### J5. Selected mode/difficulty/size was colour-only
+
+The pressed toggle was shown only by `bg-slate-700`/`text-white`
+classes. Screen-reader and keyboard users got no selected state.
+Fix: `aria-pressed` on all eight toggle buttons in the initial HTML
+(PvP, Medium, 8x8 — the code defaults) and kept in sync by
+`selectMode`/`selectDiff`/`selectSize`. Visual output unchanged.
+Pinned by tests `J5a` (initial HTML) and `J5b` (selection updates).
+
+### J6. Four controls failed computed WCAG contrast
+
+Computed from palette hex (required: 4.5 normal text, 3.0 large text
+≥24px/18.66px-bold, 3.0 non-text): white on `green-500` GO! = 2.28
+(hover `green-400` = 1.74); white on `amber-500` hint icon = 2.15
+(hover `amber-400` = 1.67); white on `emerald-600` RESUME/INSTALL =
+3.77 (hover `emerald-500` = 2.54); `slate-500` battle-log timestamps
+on the glass panel = 3.19. All other text pairs measured pass
+(e.g. slate-400 on slate-900 = 6.96, blue-400 = 7.02, red-400 = 6.45,
+timer emerald-400 = 9.29, white on blue-600 = 5.17, white on red-600
+badge = 4.83, slate-400 on slate-800 = 5.71).
+Fix (same hue, both states pass): GO! `green-500/400` →
+`green-700` (5.02) / hover `green-600` (3.30, large text); hint
+`amber-500/400` → `amber-700` (5.02) / hover `amber-600` (3.19);
+RESUME + INSTALL `emerald-600/500` → `emerald-700` (5.48) / hover
+`emerald-600`; log stamp `text-slate-500` → `text-slate-400` (5.92 on
+the glass composite). Ratios are computed, not browser-sampled;
+buttons are solid backgrounds so palette hex is the rendered colour,
+while the timestamp ratio composites the glass over the body gradient.
+Pinned by test `J6`.
+
+### J7. Every normal move rendered the board twice (measured waste)
+
+The non-combo branch of `executeMove` called `renderBoard()` +
+`updateHUD()`, then the unconditional tail rendered and updated again
+(pass 2 noted it as harmless; pass 4 measures it). Probe of the real
+code counted 2 board clears (`innerHTML=''`) per normal move — on the
+10x10 board that is 200 cell/piece node creations for one move.
+Fix: removed the inner pair; `startTurn()` already updates the HUD
+and the unconditional single render/update/floater sequence (which
+F2 depends on) is unchanged. Combo and game-ending paths untouched.
+Pinned by test `J7` (exactly 1 clear, turn passes, floater survives)
+plus the F2 regression.
+
+### J8. Timer repainted an identical className every 100 ms tick
+
+`updateTimerVisuals()` assigned the same emerald class string on
+every tick while timer > 5 (≈100 byte-identical assignments per
+turn, measured: 100 sets over 100 ticks pre-fix) plus 50 identical
+red ones in overtime.
+Fix: cache the last-applied class (`lastTimerClass`); assign only on
+zone change. Countdown text still updates every tick by design.
+Pinned by test `J8` (1 assignment over 101 ticks through the zone
+change; float drift puts the switch at tick 101, timer reading
+5.0000000000000355 at tick 100 — pre-existing float behaviour, the
+F7 tenths logic is untouched).
+
+### J9. Infinite pulse animations ran regardless of motion preference; focus had no author style
+
+`pulse-green`/`pulse-yellow` highlight animations, the ready-panel
+pulse, and the CPU-thinking pulse ran unconditionally; focus
+visibility relied entirely on UA defaults.
+Fix: `@media (prefers-reduced-motion: reduce)` stops the pulse/float
+animations and cell/piece transitions (the highlight dot, hint tint,
+and floater remain statically visible; JS still removes floaters on
+its 800 ms timer), and explicit `:focus-visible` outlines (amber,
+3px) for cells (inset, so the board gap does not clip them) and
+buttons. Spinner animations (`animate-spin` loaders) intentionally
+left running — they are brief loading indicators.
+Pinned by test `J9`.
+
+### J10. Turn changes were never announced to screen readers
+
+Turn flips (move, combo, timeout skip) only swapped badge text
+visually. Now that the board is keyboard-operable (J2), a
+screen-reader player still had no signal that the turn passed.
+Fix: `#turn-badge` is `aria-live="polite"` (announces BLUE/RED TURN
+and COMBO changes; repeated `updateHUD()` calls with unchanged text
+announce nothing), `#timer-display` is explicitly `aria-live="off"`
+(0.1 s countdown must not chatter), and the board group label now
+reads "Checkers board. Arrow keys move between squares. Enter or
+Space selects a piece or moves."
+Pinned by test `J10`.
+
+## Found, not fixed (mechanism stated)
+
+- **CDN boot cost is the largest load waste (pass-1 N3, restated with
+  mechanism).** `cdn.tailwindcss.com` (Play CDN — a runtime compiler
+  that executes JS to generate CSS on every load), FontAwesome
+  `all.min.css`, and a Google Fonts `@import` inside `<style>` carry
+  the visual cost of the page; the game logic itself measured
+  trivial (below). Replacing them with compiled/subset assets needs
+  build tooling and a real-browser visual check, neither available
+  in this headless pass; a mis-scanned utility class would leave
+  controls unstyled. Left for an owner/build decision, as in pass 1.
+- **AI and move generation are not waste (measured).**
+  `getBestMove` at Hard depth 2 averaged 4.05 ms (8x8) / 7.00 ms
+  (10x10) per call over 20 runs, `getValidMoves` 0.049/0.079 ms —
+  both dwarfed by the deliberate 800 ms AI think delay. No change.
+- **One full board rebuild per move remains.** J7 removed the
+  duplicate; a single rebuild still recreates 64–100 cell nodes per
+  move/select (stub render ≈0.21/0.33 ms). Incremental DOM diffing
+  would be a redesign and cannot be verified headlessly.
+- **Transient overlays still leave background controls tabbable.**
+  Ready/pause/game-over/AI-thinking overlays use `hidden` for
+  themselves, but the layers beneath (board roving cell, floating
+  buttons) remain in the tab order while covered. Every handler
+  guards its state (`isPlaying`, `isPaused`, AI-turn, ready-overlay
+  checks — G3/H1), so activation underneath is a safe no-op, but
+  focus can still land on a covered control during those transients,
+  and focus is not auto-moved into an overlay when it opens (when
+  the focused node becomes inert at launch, browsers drop focus to
+  `body`). A complete inert/focus state machine across all overlays
+  needs real-browser tab-order verification; not attempted here.
+- **Pinch zoom starting on the board still does nothing.**
+  `#board { touch-action: none; }` captures pinch gestures over
+  most of the screen (gameplay intent; no drag handler actually
+  uses it today). Pinch over HUD/menu areas now zooms (J1). The
+  global `dblclick` preventDefault at the end of the script also
+  still blocks double-tap/double-click zoom paths. Both left as
+  game-intent behaviour; flagged for owner decision.
+- **Small touch targets pass AA minimums, not AAA.** Difficulty/size
+  buttons (`py-2 text-xs`, ≈32 px tall) and the rules-close icon
+  button meet the WCAG 2.5.8 AA 24 px minimum but not 44 px guidance.
+  Enlarging them is a layout change, out of scope. (Rendered px not
+  measured in a browser.)
+- **Pieces are distinguished by colour alone** (identical circles,
+  blue vs red families). Cell `aria-label`s now announce the colour
+  in words for assistive tech (J2a); a shape/pattern change would
+  be a redesign.
+- **Scores are not live-announced.** HUD score/piece counts are
+  plain text readable in browse mode but have no live region;
+  announcing every score tick (including 1-per-second overtime
+  deductions) was judged chatter. Restated as a residual.
+- **Pass 1–3 items unchanged:** N1 scoring-formula vs rules wording
+  (incl. pass-2 retreat corollary), N2 privacy text vs no
+  `localStorage`, N6 variant rules, pass-2 `<noscript>` absence,
+  pass-3 privacy page unlinked in-game. None are performance or
+  reachability defects under this pass's theme.
+- **Restated OK (re-verified this pass).** All 34 pass 1–3 tests pass
+  unmodified; CRLF endings preserved in `index.html` (1087 CRLF,
+  0 bare LF); `manifest.json` untouched and parses; icons unchanged
+  (192²/512²); no new files in the game tree; the only widened
+  surface is test-stub support (`addEventListener`/`dispatch`,
+  `setAttribute`/`getAttribute`, `focus`, `document.activeElement`)
+  in `tests/arcade.test.mjs`, plus the J-tests.
+
+## Tests (exact)
+
+The harness (`tests/arcade.test.mjs`, Node built-in runner, no
+dependencies) was extended with 13 tests: J1, J2a, J2b, J3a, J3b, J4,
+J5a, J5b, J6, J7, J8, J9, J10.
+
+Run from repo root (`ARCADE-BLITZ/`):
+
+```
+node --test tests/arcade.test.mjs
+node --check sw.js
+```
+
+Environment observed: Node v24.21.0.
+
+- Before J-fixes (first J batch against pass-3 code): **46 tests,
+  34 pass, 12 fail** (J1–J9 batch, each failing on the mechanism
+  above). J10 was added after a late review found the unannounced
+  turn flip: **47 tests, 46 pass, 1 fail** pre-fix.
+- After J-fixes: **47 tests, 47 pass, 0 fail.**
+- `node --check sw.js`: OK (exit 0). Inline game script extracted
+  and `node --check`-ed: OK (exit 0).
+- Clean-copy run (fresh directory with only the game files, icons,
+  README, and tests): **47 tests, 47 pass, 0 fail**, `node --check
+  sw.js` OK, and a headless HTTP serve smoke returned 200 for `/`,
+  `/index.html`, `/manifest.json`, `/sw.js`, `/privacy.html`, both
+  icons, `/README.md`, and the test file.
+- Test bugs found and fixed during verification (affected only the
+  new tests, not the game): J2a label regex was case-sensitive
+  (`row` vs the emitted `Row`); J8 assumed the timer zone switch at
+  tick 100, but float drift reads 5.0000000000000355 there — switch
+  is tick 101 (probe-printed); J6's first emerald assertion matched
+  the substring inside the `hover:` token — changed to a
+  space-boundary token check. The one game-code bug in this category
+  (`HTMLCollection.includes`, J2) was caught by review, fixed before
+  any run against it is claimed, and is documented under J2.
+
+There is still no other test/build command in this repo (no
+`package.json`, Makefile, or CI config), so nothing else was run.
+
+## Unverified (plainly)
+
+- No browser run was made. Keyboard focus behaviour, `inert`
+  support/effects, `aria-live` announcements, `:focus-visible`
+  rendering, the reduced-motion media query, pinch zoom, Tailwind
+  CDN class generation for the J6 shade tokens, and real-device
+  rendering/performance were not observed. Verification is headless
+  logic tests, static checks, computed contrast ratios from palette
+  hex, and timing probes on the stub harness only.
+- Whether Tailwind Play CDN's generated preflight interacts with
+  the author `:focus-visible` rules (specificity favours the author
+  rules; injection order unverified), and whether the escaped
+  arbitrary-value selector in the reduced-motion block matches the
+  generated class in a real browser, were not exercised.
+- `inert` in engines without support degrades to the prior
+  tab-order behaviour (property assignment is a harmless expando);
+  which target browsers lack it was not tested.
+- Contrast for the glass-composited pairs (timestamps, labels)
+  approximates the backdrop-blur gradient beneath the panel; solid
+  button ratios are exact palette values.
+- No emulator was started (per brief). CDN reachability/timing from
+  any target network was not measured (a single HEAD probe confirmed
+  the Tailwind CDN redirects to its versioned path; no load timing
+  is claimed).
+
+## Files changed (fourth pass)
+
+- Modified: `index.html` (J1–J10; CRLF preserved, 1087 CRLF lines)
+- Modified: `tests/arcade.test.mjs` (13 new tests, 34 -> 47; stub
+  gains event/attribute/focus support)
+- Modified: `CHANGES-EMBER.md` (this appended section; workspace-root
+  copy kept in sync)
+- Untouched: `sw.js`, `manifest.json`, `privacy.html`, `README.md`,
+  `icon-192.png`, `icon-512.png` (no new game files added)
+- No credentials or keystores exist in the tree. Nothing was committed
+  or pushed; no git remotes were touched.
